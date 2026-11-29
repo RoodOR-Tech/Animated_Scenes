@@ -1,111 +1,101 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { HearthScene } from "@/scene/HearthScene";
 import { AudioEngine } from "@/audio/AudioEngine";
-import { EventDirector, type Frequency } from "@/events/EventDirector";
-import { EVENT_LABELS, type EventId } from "@/events/events";
+import { loadManifest } from "@/footage/manifest";
 import ControlsOverlay, { type Settings } from "./ControlsOverlay";
+import { FootageStage, ProceduralStage, type EventOption, type Stage } from "./stages";
 import styles from "./yule.module.css";
 
-const MAX_PIXELS = 2560 * 1440;
-
-type Debug = { scene: HearthScene; director: EventDirector; audio: AudioEngine; step: (sec: number) => void };
-declare global { interface Window { __yule?: Debug } }
+declare global { interface Window { __yule?: { stage: Stage; audio: AudioEngine; step: (sec: number) => void } } }
 
 export default function YuleLog() {
   const glRef = useRef<HTMLCanvasElement>(null);
   const ovRef = useRef<HTMLCanvasElement>(null);
-  const sceneRef = useRef<HearthScene | null>(null);
-  const directorRef = useRef<EventDirector | null>(null);
+  const videoRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<Stage | null>(null);
   const audioRef = useRef<AudioEngine | null>(null);
+  const [mode, setMode] = useState<"loading" | "footage" | "procedural">("loading");
   const [error, setError] = useState<string | null>(null);
-  const [ready, setReady] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const [soundOn, setSoundOn] = useState(false);
   const [uiVisible, setUiVisible] = useState(true);
-  const [current, setCurrent] = useState<EventId | null>(null);
+  const [current, setCurrent] = useState<string | null>(null);
+  const [events, setEvents] = useState<EventOption[]>([]);
   const [settings, setSettings] = useState<Settings>({ volume: 0.7, crackle: 0.6, frequency: "normal", muted: false });
   const hideTimer = useRef<number | null>(null);
 
-  // ------------------------------------------------------------------ scene lifecycle
+  // ------------------------------------------------------------------ stage lifecycle
   useEffect(() => {
-    const gl = glRef.current!, ov = ovRef.current!;
-    let scene: HearthScene;
-    try {
-      scene = new HearthScene(gl, ov);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-      return;
-    }
+    let disposed = false;
+    let raf = 0;
     const audio = new AudioEngine();
-    scene.audio = audio;
-    const director = new EventDirector(scene);
-    director.onChange = (id) => setCurrent(id);
-    sceneRef.current = scene; directorRef.current = director; audioRef.current = audio;
+    audioRef.current = audio;
+    const cleanups: (() => void)[] = [];
 
-    let renderScale = 1;
-    const size = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.5) * renderScale;
-      let w = Math.round(window.innerWidth * dpr), h = Math.round(window.innerHeight * dpr);
-      const px = w * h;
-      if (px > MAX_PIXELS) { const k = Math.sqrt(MAX_PIXELS / px); w = Math.round(w * k); h = Math.round(h * k); }
-      return { w: Math.max(2, w), h: Math.max(2, h) };
-    };
-    let last = { w: 0, h: 0 };
-    const doResize = () => {
-      const s = size();
-      if (s.w === last.w && s.h === last.h) return;
-      last = s;
-      scene.resize(s.w, s.h);
-    };
-    doResize();
-    setReady(true);
-    let rt: number | null = null;
-    const onResize = () => { if (rt) window.clearTimeout(rt); rt = window.setTimeout(doResize, 180); };
-    window.addEventListener("resize", onResize);
+    (async () => {
+      const manifest = await loadManifest();
+      if (disposed) return;
+      let stage: Stage;
+      try {
+        if (manifest) {
+          stage = new FootageStage(videoRef.current!, manifest, audio, (m) => setNotice(m));
+          setMode("footage");
+        } else {
+          stage = new ProceduralStage(glRef.current!, ovRef.current!, audio);
+          setMode("procedural");
+        }
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+        return;
+      }
+      stageRef.current = stage;
+      stage.onCurrent = setCurrent;
+      setEvents(stage.events);
 
-    // deterministic stepping for tests/screenshots: window.__yule.step(seconds)
-    const step = (sec: number) => { for (let t = 0; t < sec; t += 1 / 60) { scene.update(1 / 60); director.update(1 / 60); } scene.render(); };
-    window.__yule = { scene, director, audio, step };
+      const step = (sec: number) => {
+        if (stage instanceof ProceduralStage) stage.step(sec);
+        else for (let t = 0; t < sec; t += 1 / 60) stage.frame(1 / 60);
+      };
+      window.__yule = { stage, audio, step };
+      const qp = new URLSearchParams(window.location.search).get("event");
+      if (qp && stage.events.some((e) => e.id === qp)) stage.trigger(qp);
 
-    // optional ?event=<id> to trigger an event right away (handy for testing)
-    const qp = new URLSearchParams(window.location.search).get("event");
-    if (qp && qp in EVENT_LABELS) director.trigger(qp as EventId);
+      let rt: number | null = null;
+      const onResize = () => { if (rt) window.clearTimeout(rt); rt = window.setTimeout(() => stage.resize(), 180); };
+      window.addEventListener("resize", onResize);
+      cleanups.push(() => window.removeEventListener("resize", onResize));
 
-    let raf = 0, prev = performance.now(), slowFor = 0, avg = 16;
-    const frame = (now: number) => {
+      let prev = performance.now();
+      const frame = (now: number) => {
+        raf = requestAnimationFrame(frame);
+        const dt = Math.min(0.05, (now - prev) / 1000);
+        prev = now;
+        if (document.hidden) return;
+        stage.frame(dt);
+      };
       raf = requestAnimationFrame(frame);
-      const dt = Math.min(0.05, (now - prev) / 1000);
-      prev = now;
-      if (document.hidden) return;
-      scene.update(dt);
-      director.update(dt);
-      scene.render();
-      // adaptive resolution: if we keep missing frames, drop render scale and re-bake
-      avg = avg * 0.95 + dt * 1000 * 0.05;
-      if (avg > 24) slowFor += dt; else slowFor = Math.max(0, slowFor - dt);
-      if (slowFor > 3 && renderScale > 0.55) { renderScale -= 0.15; slowFor = 0; avg = 16; doResize(); }
-    };
-    raf = requestAnimationFrame(frame);
-    const onVis = () => { prev = performance.now(); };
-    document.addEventListener("visibilitychange", onVis);
+      const onVis = () => { prev = performance.now(); };
+      document.addEventListener("visibilitychange", onVis);
+      cleanups.push(() => document.removeEventListener("visibilitychange", onVis));
+      cleanups.push(() => stage.dispose());
+    })();
 
     return () => {
+      disposed = true;
       cancelAnimationFrame(raf);
-      window.removeEventListener("resize", onResize);
-      document.removeEventListener("visibilitychange", onVis);
-      director.dispose(); audio.dispose(); scene.dispose();
+      cleanups.forEach((f) => f());
+      audio.dispose();
       delete window.__yule;
     };
   }, []);
 
   // ------------------------------------------------------------------ settings -> engines
   useEffect(() => {
-    const a = audioRef.current, s = sceneRef.current, d = directorRef.current;
+    const a = audioRef.current, s = stageRef.current;
     if (a) { a.setVolume(settings.volume); a.setMuted(settings.muted); a.setCrackle(settings.crackle); }
-    if (s) s.crackle = settings.crackle;
-    if (d) d.setFrequency(settings.frequency as Frequency);
-  }, [settings]);
+    if (s) { s.setCrackle(settings.crackle); s.setFrequency(settings.frequency); s.setVolume(settings.muted ? 0 : settings.volume); }
+  }, [settings, mode]);
 
   // ------------------------------------------------------------------ auto-hiding UI
   const poke = useCallback(() => {
@@ -128,8 +118,8 @@ export default function YuleLog() {
     setSoundOn(true);
   }, [settings]);
 
-  const trigger = useCallback((id: EventId | "random") => {
-    directorRef.current?.trigger(id);
+  const trigger = useCallback((id: string) => {
+    stageRef.current?.trigger(id);
     if (!soundOn) void enableSound();
   }, [soundOn, enableSound]);
 
@@ -138,10 +128,10 @@ export default function YuleLog() {
     else void document.documentElement.requestFullscreen?.();
   }, []);
 
-  // keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement)?.tagName === "INPUT" || (e.target as HTMLElement)?.tagName === "SELECT") return;
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === "INPUT" || tag === "SELECT") return;
       const k = e.key.toLowerCase();
       if (k === "m") setSettings((s) => ({ ...s, muted: !s.muted }));
       else if (k === "f") toggleFullscreen();
@@ -157,9 +147,10 @@ export default function YuleLog() {
       style={{ cursor: uiVisible ? "default" : "none" }}
       onPointerDown={() => { if (!soundOn) void enableSound(); }}
     >
-      <canvas ref={glRef} className={styles.canvas} aria-hidden />
-      <canvas ref={ovRef} className={styles.canvas} aria-label="A crackling Yule log fire in a stone fireplace with stockings and a plate of cookies" role="img" />
-      <div className={styles.vignette} aria-hidden />
+      <div ref={videoRef} className={styles.videoRoot} hidden={mode !== "footage"} />
+      <canvas ref={glRef} className={styles.canvas} hidden={mode === "footage"} aria-hidden />
+      <canvas ref={ovRef} className={styles.canvas} hidden={mode === "footage"} aria-label="A crackling Yule log fire in a stone fireplace with stockings and a plate of cookies" role="img" />
+      {mode === "procedural" && <div className={styles.vignette} aria-hidden />}
       {error && (
         <div className={styles.error}>
           <h1>The fire won&rsquo;t light</h1>
@@ -167,19 +158,21 @@ export default function YuleLog() {
           <p className={styles.small}>{error}</p>
         </div>
       )}
-      {ready && !soundOn && !error && (
+      {mode !== "loading" && !soundOn && !error && (
         <button className={styles.soundHint} style={{ opacity: uiVisible ? 1 : 0.35 }} onClick={(e) => { e.stopPropagation(); void enableSound(); }}>
           Click anywhere for sound
         </button>
       )}
-      {!error && (
+      {!error && mode !== "loading" && (
         <ControlsOverlay
           visible={uiVisible}
           settings={settings}
           onChange={setSettings}
           onTrigger={trigger}
           onFullscreen={toggleFullscreen}
-          current={current ? EVENT_LABELS[current] : null}
+          current={current}
+          events={events}
+          note={mode === "procedural" ? "Procedural preview — add footage for the photoreal version" : notice}
         />
       )}
     </main>

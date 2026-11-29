@@ -31,3 +31,8 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .error p { color: #cdbfa9; line-height: 1.5; }
 .small { font-size: 12px; opacity: 0.6; }
 @media (prefers-reduced-motion: reduce) { .panel { transition: none; } }
+
+.videoRoot { position: absolute; inset: 0; overflow: hidden; background: #050302; }
+.videoRoot[hidden], .canvas[hidden] { display: none; }
+.note { margin: 0 0 10px; color: #d9a86a; font-size: 12px; line-height: 1.4; }
+.primary:disabled, select:disabled { opacity: 0.5; cursor: default; }

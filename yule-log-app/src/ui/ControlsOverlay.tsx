@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import type { Frequency } from "@/events/EventDirector";
-import { EVENT_LABELS, type EventId } from "@/events/events";
+import type { EventOption } from "./stages";
 import styles from "./yule.module.css";
 
 export type Settings = { volume: number; crackle: number; frequency: Frequency; muted: boolean };
@@ -11,9 +11,11 @@ type Props = {
   visible: boolean;
   settings: Settings;
   onChange: (s: Settings) => void;
-  onTrigger: (id: EventId | "random") => void;
+  onTrigger: (id: string) => void;
   onFullscreen: () => void;
   current: string | null;
+  events: EventOption[];
+  note?: string | null;
 };
 
 const FREQS: { id: Frequency; label: string }[] = [
@@ -22,8 +24,8 @@ const FREQS: { id: Frequency; label: string }[] = [
   { id: "chaotic", label: "Chaotic" },
 ];
 
-export default function ControlsOverlay({ visible, settings, onChange, onTrigger, onFullscreen, current }: Props) {
-  const [pick, setPick] = useState<EventId | "random">("random");
+export default function ControlsOverlay({ visible, settings, onChange, onTrigger, onFullscreen, current, events, note }: Props) {
+  const [pick, setPick] = useState<string>("random");
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => onChange({ ...settings, [k]: v });
   return (
     <aside
@@ -57,14 +59,15 @@ export default function ControlsOverlay({ visible, settings, onChange, onTrigger
         </div>
       </div>
       <div className={styles.row}>
-        <select aria-label="Event to trigger" value={pick} onChange={(e) => setPick(e.target.value as EventId | "random")}>
-          <option value="random">Random event</option>
-          {(Object.keys(EVENT_LABELS) as EventId[]).map((id) => (
-            <option key={id} value={id}>{EVENT_LABELS[id]}</option>
+        <select aria-label="Event to trigger" value={pick} onChange={(e) => setPick(e.target.value)} disabled={!events.length}>
+          <option value="random">{events.length ? "Random event" : "No event clips yet"}</option>
+          {events.map((e) => (
+            <option key={e.id} value={e.id}>{e.label}</option>
           ))}
         </select>
-        <button className={styles.primary} onClick={() => onTrigger(pick)} title="Trigger (E for random)">Trigger</button>
+        <button className={styles.primary} onClick={() => onTrigger(pick)} disabled={!events.length} title="Trigger (E for random)">Trigger</button>
       </div>
+      {note && <p className={styles.note}>{note}</p>}
       <div className={styles.foot}>
         <span>{current ? `Now: ${current}` : "Waiting for mischief…"}</span>
         <button className={styles.iconBtn} onClick={onFullscreen} title="Fullscreen (F)">Fullscreen</button>
