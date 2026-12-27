@@ -1437,6 +1437,12 @@ function buildWorld(lite=false) {
     distantTree(x,z,rr(5.7,12.5),i%4!==0);
   }
   // Reserve a contiguous tail for moving geometry. Static scenery stays on the GPU.
+  rseed(643);
+  drops.length=0;
+  for(let i=0;i<rainCount;i++){
+    drops.push([rr(0,16),rr(0,1),rr(0,16),rr(1.1,1.65)]);
+    triangle([0,0,0],[0,0,0],[0,0,0],stone,DUST,[0,1,0]);
+  }
   rseed(927);
   airborne.length=0;
   for(let i=0;i<leafCount+fireflyCount;i++){
@@ -1447,8 +1453,9 @@ function buildWorld(lite=false) {
   }
 }
 
+const drops=[],rainCount=1800;
 const airborne=[],leafCount=52,fireflyCount=80;
-const airBuffer=new Float32Array((leafCount*4+fireflyCount*2)*30);
+const airBuffer=new Float32Array((rainCount+leafCount*4+fireflyCount*2)*30);
 function animateAir(mesh,data,faces){
   const start=mesh.length-airBuffer.length,t=reduced.matches?0:data[3];
   let cursor=0;
@@ -1460,6 +1467,37 @@ function animateAir(mesh,data,faces){
       airBuffer[cursor+9]=kind;cursor+=10;
     }
   }
+  // A repeating volume anchored in world space. Wrap at the far edges, never at the eye.
+  // Keep the streaks in the scene depth buffer so the gate, tomb and trees occlude them.
+  const rain=data[328],count=floor(rain*rainCount);
+  const drift=.92*t+data[327],tilt=.92+.41*cos(.84*t);
+  for(let i=0;i<count;i++){
+    const drop=drops[i],x=drop[0]+drift,z=drop[2]-.16*t;
+    const a=x-16*floor((x-data[0]+8)/16),c=z-16*floor((z-data[2]+8)/16);
+    const dx=a-data[0],dz=c-data[2],dist2=dx*dx+dz*dz;
+    if(dist2<.75||dist2>64||dx*data[12]+dz*data[14]<-1)continue;
+    if(abs(a)<3.34&&c>22.28&&c<33.6)continue;
+    const speed=drop[3],u=(drop[1]+t*speed)%1;
+    const b=.036*c+.02+(1-u)*5.6;
+    const width=.0055+.0015*speed,wx=data[4]*width,wz=data[6]*width;
+    const length=.13*speed,lean=.023*tilt;
+    const light=(.18+.105*drop[1]+data[155]*.65)*(1-.48*dist2/64);
+    // Taper to a point. Use the existing emissive pass without lighting each drop.
+    for(let j=0;j<3;j++){
+      const k=j===0?-1:1;
+      airBuffer[cursor++]=a+(j===2?-lean:k*wx);
+      airBuffer[cursor++]=b+(j===2?length:0);
+      airBuffer[cursor++]=c+(j===2?.004:k*wz);
+      airBuffer[cursor++]=0;airBuffer[cursor++]=1;airBuffer[cursor++]=0;
+      airBuffer[cursor++]=light*.62;airBuffer[cursor++]=light*.80;
+      airBuffer[cursor++]=light;airBuffer[cursor++]=DUST;
+    }
+  }
+  // Inactive triangles must remain tagged as particles in the software renderer.
+  airBuffer.fill(0,cursor,rainCount*30);
+  for(;cursor<rainCount*30;cursor+=10){
+    airBuffer[cursor+4]=1;airBuffer[cursor+9]=DUST;
+  }
   for(const {bug,x,z,phase:p,base,speed,size} of airborne){
     const age=t*speed;
     if(bug){
@@ -1467,7 +1505,7 @@ function animateAir(mesh,data,faces){
       const a=x+.51*sin(.78*age+p),b=base+.86+.31*sin(age+p)+.17*cos(p*4),c=z+.43*cos(.59*age+p);
       const range=hypot(a-data[0],b-data[1],c-data[2]);
       const pulse=sstep(-.18,.93,sin(age*1.84+p+.47*sin(age*.57+p)));
-      const k=pulse*sstep(1.6,3.7,range)*(1-sstep(17,26,range));
+      const k=pulse*(1-.88*rain)*sstep(1.6,3.7,range)*(1-sstep(17,26,range));
       const radius=max(size,min(.049,range*.0042))*Math.sqrt(k);
       const point=(u,v)=>[a+radius*(u*data[4]+v*data[8]),b+radius*v*data[9],c+radius*(u*data[6]+v*data[10])];
       const l=point(-1,0),r=point(1,0),top=point(0,1),bottom=point(0,-1);
@@ -1858,7 +1896,7 @@ for(let i=0;i<colorResponse.length;i++)colorResponse[i]=round(255*pow(filmic(i/5
 const gpuSource = /* wgsl */ `
 struct Camera {
   eye: vec4f, right: vec4f, up: vec4f, forward: vec4f,
-  state: vec4f, lanterns: array<vec4f,4>, tomb: vec4f, actors: array<vec4f,2>, lightMatrix: array<vec4f,3>, joints: array<vec4f,18>, scareLights: array<vec4f,2>, guardian: array<vec4f,3>, vault: vec4f, beaks: vec4f, motion: array<vec4f,39>, gait: vec4f, lampPower: vec4f, wind: vec4f
+  state: vec4f, lanterns: array<vec4f,4>, tomb: vec4f, actors: array<vec4f,2>, lightMatrix: array<vec4f,3>, joints: array<vec4f,18>, scareLights: array<vec4f,2>, guardian: array<vec4f,3>, vault: vec4f, beaks: vec4f, motion: array<vec4f,39>, gait: vec4f, lampPower: vec4f, wind: vec4f, weather: vec4f
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var shadowDepth: texture_2d<f32>;
@@ -1898,7 +1936,7 @@ fn sky(dir:vec3f)->vec3f{
   let oldSky=mix(c,mix(vec3f(.157,.199,.264),vec3f(.067,.094,.147),t),stratus*.74);
   let skyUV=vec2f(.535+atan2(dir.x,dir.z)/6.283185,.615-asin(clamp(dir.y,-1.,1.))/3.141593);
   let photograph=textureSampleLevel(skyMap,detailSampler,skyUV,0.).rgb;
-  return mix(oldSky,photograph*photograph*.78,.965);
+  return mix(oldSky,photograph*photograph*.78,.965)*(1.-.45*camera.weather.z);
 }
 
 fn filmic(c:vec3f)->vec3f{
@@ -2150,9 +2188,21 @@ fn actorIndex(mat:f32)->i32{
     color+=vec3f(.16,.20,.24)*gloss*moonVis*noise(p.xz*5.2);
   }
   if(kind==2.){color+=vec3f(.23,.28,.34)*gloss*(.32+.68*moonVis);}
-  let wet=select(0.,smoothstep(.39,.72,cloud(p.xz*vec2f(.93,.42)))*(1.-smoothstep(.78,1.68,abs(p.x-sin((p.z-5.)*.24)*.83))),kind==1.);
+  let wet=select(0.,smoothstep(.39-.20*camera.weather.y,.72-.12*camera.weather.y,cloud(p.xz*vec2f(.93,.42)))*(1.-smoothstep(.78,1.68,abs(p.x-sin((p.z-5.)*.24)*.83))),kind==1.);
   let fresnel=pow(1.-clamp(view.y,0.,1.),4.);
   color=mix(color,color*.55+vec3f(.078,.116,.168)*fresnel,wet*.87);
+  if(kind==15. && !(abs(p.x)<2.95 && p.z>23.1 && p.z<33.2)){
+    let film=camera.weather.y*(.62+.38*noise(p.xz*9.));
+    color=color*(1.-.25*film)+vec3f(.21,.29,.38)*film*gloss*moonVis;
+  }
+  if(wet>.04 && camera.weather.x>.01 && dist<15.){
+    let cell=p.xz*2.35;
+    let seed=hash(floor(cell));
+    let age=fract(t*1.54+seed);
+    let center=vec2f(.32)+.36*vec2f(seed,hash(floor(cell)+vec2f(7.)));
+    let ring=abs(length(fract(cell)-center)-age*.32);
+    color+=vec3f(.11,.17,.23)*(1.-smoothstep(.008,.039,ring))*(1.-age)*wet*camera.weather.x;
+  }
   let actor=actorIndex(kind);
   if(actor>=0){
     let lit=camera.actors[u32(actor)].w;
@@ -2293,7 +2343,7 @@ async function webgpu(canvas, mesh, moonDepth, adapter) {
     usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST|GPUTextureUsage.RENDER_ATTACHMENT});
   gpu.queue.copyExternalImageToTexture({source:nightSky},{texture:skyMap},[nightSky.width,nightSky.height]);
   const detailSampler=gpu.createSampler({addressModeU:'repeat',addressModeV:'repeat',magFilter:'linear',minFilter:'linear',mipmapFilter:'linear',maxAnisotropy:4});
-  const params=gpu.createBuffer({size:1312,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+  const params=gpu.createBuffer({size:1328,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
   const vbo=gpu.createBuffer({size:mesh.byteLength,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST});
   gpu.queue.writeBuffer(vbo,0,mesh);
   const shadow=gpu.createTexture({size:[shadowSize,shadowSize],format:'r32float',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST});
@@ -2358,7 +2408,7 @@ async function webgpu(canvas, mesh, moonDepth, adapter) {
 const commonGL = `
 precision highp float;
 precision highp int;
-uniform vec4 eye, right, up, forward, state, lantern[4], tomb, actors[2], lightMatrix[3], joints[18], scareLights[2], guardian[3], vault, beaks, motion[39], gait, lampPower, wind;
+uniform vec4 eye, right, up, forward, state, lantern[4], tomb, actors[2], lightMatrix[3], joints[18], scareLights[2], guardian[3], vault, beaks, motion[39], gait, lampPower, wind, weather;
 uniform highp sampler2D shadowDepth;
 uniform highp sampler2DArray detailMaps;
 uniform highp sampler2D skyMap;
@@ -2511,7 +2561,7 @@ void main(){
   c=mix(c,mix(vec3(.157,.199,.264),vec3(.067,.094,.147),t),stratus*.74);
   vec2 skyUV=vec2(.535+atan(dir.x,dir.z)/6.283185,.615-asin(clamp(dir.y,-1.,1.))/3.141593);
   vec3 photo=texture(skyMap,skyUV).rgb;
-  c=mix(c,photo*photo*.78,.965);
+  c=mix(c,photo*photo*.78,.965)*(1.-.45*weather.z);
   vec4 air=atmosphere(dir,32.);
   c+=vec3(.60,.75,1.)*vault.w*(.08+.73*pow(max(0.,dot(dir,normalize(vec3(-.21,.39,.90)))),8.));
   outColor=vec4(filmic(c*air.a+air.rgb+glare(dir,1e4)),1.);
@@ -2645,9 +2695,21 @@ void main(){
   float gloss=pow(max(0.,dot(normal,normalize(normalize(-delta)+moon))),33.);
   if(kind==1. || kind==15. || kind==19.)color+=vec3(.16,.20,.24)*gloss*moonVis*noise(p.xz*5.2);
   vec3 wetView=normalize(-delta);
-  float wet=kind==1.?smoothstep(.39,.72,cloud(p.xz*vec2(.93,.42)))*(1.-smoothstep(.78,1.68,abs(p.x-sin((p.z-5.)*.24)*.83))):0.;
+  float wet=kind==1.?smoothstep(.39-.20*weather.y,.72-.12*weather.y,cloud(p.xz*vec2(.93,.42)))*(1.-smoothstep(.78,1.68,abs(p.x-sin((p.z-5.)*.24)*.83))):0.;
   float fresnel=pow(1.-clamp(wetView.y,0.,1.),4.);
   color=mix(color,color*.55+vec3(.078,.116,.168)*fresnel,wet*.87);
+  if(kind==15. && !(abs(p.x)<2.95 && p.z>23.1 && p.z<33.2)){
+    float film=weather.y*(.62+.38*noise(p.xz*9.));
+    color=color*(1.-.25*film)+vec3(.21,.29,.38)*film*gloss*moonVis;
+  }
+  if(wet>.04 && weather.x>.01 && dist<15.){
+    vec2 cell=p.xz*2.35;
+    float seed=hash(floor(cell));
+    float age=fract(t*1.54+seed);
+    vec2 center=vec2(.32)+.36*vec2(seed,hash(floor(cell)+vec2(7.)));
+    float ring=abs(length(fract(cell)-center)-age*.32);
+    color+=vec3(.11,.17,.23)*(1.-smoothstep(.008,.039,ring))*(1.-age)*wet*weather.x;
+  }
   if(kind==2.)color+=vec3(.23,.28,.34)*gloss*(.32+.68*moonVis);
   int actor=actorIndex(kind);
   if(actor>=0){
@@ -2767,7 +2829,7 @@ function webgl(canvas, mesh, moonDepth){
     gl.attachShader(p,vs);gl.attachShader(p,fs);gl.linkProgram(p);
     if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(p));
     gl.deleteShader(vs);gl.deleteShader(fs);
-    const u=['eye','right','up','forward','state','lantern[0]','tomb','actors[0]','lightMatrix[0]','shadowDepth','joints[0]','scareLights[0]','guardian[0]','vault','beaks','motion[0]','gait','lampPower','wind'].map(name=>gl.getUniformLocation(p,name));
+    const u=['eye','right','up','forward','state','lantern[0]','tomb','actors[0]','lightMatrix[0]','shadowDepth','joints[0]','scareLights[0]','guardian[0]','vault','beaks','motion[0]','gait','lampPower','wind','weather'].map(name=>gl.getUniformLocation(p,name));
     return {p,u};
   }
   const shadow=gl.createTexture();
@@ -2813,7 +2875,7 @@ function webgl(canvas, mesh, moonDepth){
     gl.uniform4fv(pass.u[12],data,140,12);
     gl.uniform4fv(pass.u[13],data,152,4);gl.uniform4fv(pass.u[14],data,156,4);
     gl.uniform4fv(pass.u[15],data,160,156);gl.uniform4fv(pass.u[16],data,316,4);
-    gl.uniform4fv(pass.u[17],data,320,4);gl.uniform4fv(pass.u[18],data,324,4);
+    gl.uniform4fv(pass.u[17],data,320,4);gl.uniform4fv(pass.u[18],data,324,4);gl.uniform4fv(pass.u[19],data,328,4);
     for(let i=0;i<5;i++)gl.uniform4fv(pass.u[i],data,i*4,4);
     gl.uniform4fv(pass.u[5],data,20,16);gl.uniform4fv(pass.u[6],data,36,4);gl.uniform4fv(pass.u[7],data,40,8);
   }
@@ -2925,6 +2987,7 @@ function software(canvas, mesh, moonDepth){
     const offset=round(yaw/TAU*nightSky.width),mask=nightSky.width-1;
     for(let k=0;k<skyU.length;k++)skyOut[k]=skyColors[skyRow[k]+((skyU[k]+offset)&mask)];
     skyPen.putImageData(skyFrame,0,0);ctx.drawImage(skyRaster,0,0,w,h);
+    ctx.fillStyle='rgba(7,14,27,'+.30*data[330]+')';ctx.fillRect(0,0,w,h);
     const dot=(v,x,y,z)=>v[0]*x+v[1]*y+v[2]*z;
     function project(v){
       const z=dot(v,fx,fy,fz);
@@ -3001,13 +3064,21 @@ function software(canvas, mesh, moonDepth){
             red=(red+mud+grit-moss*3)*illumination;
             green=(green+mud*.83+grit+moss*3)*illumination;
             blue=(blue+mud*.54+grit-moss*3)*illumination;
-            const wet=edge*sstep(.40,.70,texture(px*8.7,pz*4.0));
+            const wet=edge*sstep(.40-.20*frameLights[329],.70-.12*frameLights[329],texture(px*8.7,pz*4.0));
             if(wet>.02){
               const vx=ray[0]-px,vy=ray[8]-py,vz=ray[1]-pz,iv=1/max(.01,sqrt(vx*vx+vy*vy+vz*vz));
               const fresnel=(1-clamp(vy*iv,0,1))**4,wetFilm=wet*.78;
               red=mix(red,red*.58+16*fresnel,wetFilm);
               green=mix(green,green*.58+24*fresnel,wetFilm);
               blue=mix(blue,blue*.58+36*fresnel,wetFilm);
+              if(frameLights[328]>.01&&z>1/15){
+                const u=px*2.35,v=pz*2.35,i=floor(u),j=floor(v);
+                const seed=texture(i*17,j*23),phase=ray[12]*1.54+seed,age=phase-floor(phase);
+                const a=u-i-.32-.36*seed,b=v-j-.32-.36*texture(i*31,j*11);
+                const ring=abs(sqrt(a*a+b*b)-age*.32);
+                const shine=(1-sstep(.008,.039,ring))*(1-age)*wet*frameLights[328];
+                red+=34*shine;green+=48*shine;blue+=64*shine;
+              }
               const k=pz<9?(px<0?20:24):pz<16?28:32;
               const lx=frameLights[k]-px,ly=frameLights[k+1]-py,lz=frameLights[k+2]-pz;
               const d=sqrt(lx*lx+ly*ly+lz*lz),il=1/max(.03,d);
@@ -3346,6 +3417,11 @@ function software(canvas, mesh, moonDepth){
       if(kind===-4||kind===-5){
         const key=.23+.77*max(0,.15*nx+.41*ny-.88*nz);r+=red*.33*key;g+=green*.35*key;b+=blue*.38*key;
       }
+      if(kind===15&&data[329]>0&&!(abs(x0)<2.95&&z0>23.1&&z0<33.2)){
+        const film=data[329],dim=1-.22*film;
+        const sheen=film*lit*max(0,ny)**5;
+        r=r*dim+.045*sheen;g=g*dim+.066*sheen;b=b*dim+.093*sheen;
+      }
       if(kind===-6){r=2.4;g=.015;b=.004;}
       if(kind===28){
         const burn=wickLevel(z0,data[39]),flicker=.94+.06*sin(t*9+z0);
@@ -3377,7 +3453,7 @@ const walkButton=$('walk'), displayButton=$('display'), fullButton=$('full'), so
 const small=matchMedia('(pointer: coarse)');
 const reduced=matchMedia('(prefers-reduced-motion: reduce)');
 const pressed=new Set();
-const state=new Float32Array(328);
+const state=new Float32Array(332);
 state.set(bakedProjection,48);
 const totalLoop=55;
 const player={x:.03,z:2.02,y:1.58,yaw:.025,pitch:.09};
@@ -3416,9 +3492,11 @@ const effects=cues.map(makeCue);
 let renderer, raf=0, mode='menu', last=0, loopStart=0, lastInput=0, loopNumber=-1;
 let candleProgress=0,tourTime=0;
 let pointer=null, quality=1, slowFrames=0, fastFrames=0, lastResize=0, cpuMode=false;
-let audio, master, windGain, soundOn=false;
+let audio, master, windGain, rainGain, soundOn=false;
 let sceneStart=performance.now()/1000;
 
+let tourStrike=0;
+const strikeTimes=[4.6,18.2,30.5];
 let flashBegan=-Infinity,nextStrike=Infinity,thunderClip,thunderSource;
 function stopThunder(){
   if(thunderSource){thunderSource.stop();thunderSource=null;}
@@ -3447,19 +3525,35 @@ function thunder(delay){
   thunderSource=src;src.start(audio.currentTime+delay);
 }
 const strokes=[[0,1,9.5],[.105,.58,15],[.235,.88,8.2],[.52,.36,7]];
+// Rain peaks before the crypt descent. Wet surfaces outlast the shower.
+function weatherAt(seconds){
+  const t=seconds%totalLoop;
+  const clouds=sstep(0,12,t)*(1-sstep(37,55,t));
+  const rain=sstep(2,17,t)*(1-sstep(31,48,t));
+  const film=sstep(4,21,t)*(1-sstep(41,55,t));
+  state.set([reduced.matches?0:rain,film,clouds,rain],328);
+}
 function storm(now){
   if(mode==='menu'||document.hidden)return 0;
-  if(now>=nextStrike){
+  const walking=mode==='walking';
+  const phase=tourTime%totalLoop;
+  if(!walking){
+    const due=strikeTimes[tourStrike]??(totalLoop+strikeTimes[0]);
+    nextStrike=now+(due-phase);
+  }
+  if(now>=nextStrike&&state[330]>.22){
     // The display loop keeps its fixed rhythm. On foot, strikes are irregular and vary in distance.
-    const walking=mode==='walking';
-    flashBegan=now;nextStrike=now+(walking?24+Math.random()*16:30);thunder(walking?.65+Math.random()*1.6:.86);
+    flashBegan=now;
+    if(walking)nextStrike=now+10+Math.random()*10;
+    else tourStrike++;
+    thunder(2.35-1.74*state[331]);
   }
   const age=now-flashBegan;
   if(age>1.3)return 0;
-  if(reduced.matches)return .18*exp(-age*3.8);
+  if(reduced.matches)return 0;
   let flash=0;
   for(const [at,peak,decay] of strokes)if(age>=at)flash=max(flash,peak*exp(-(age-at)*decay));
-  return flash;
+  return flash*(.42+.58*state[330]);
 }
 
 // A single unbroken call from the trees, with a softer reflection from the hillside.
@@ -3579,6 +3673,7 @@ function audioSpace(camera){
   const below=sstep(.5,-1.2,camera.y-1.63);
   const level=inside*(.7+.3*below);
   if(level>.3&&audio.currentTime>nextDrip){drip(level);nextDrip=audio.currentTime+1.1+Math.random()*Math.random()*6;}
+  rainGain.gain.setTargetAtTime(state[331]*(1-.88*level)*.18,audio.currentTime,.18);
   if(abs(level-roomLevel)<.01)return;
   roomLevel=level;
   const now=audio.currentTime;
@@ -3599,6 +3694,16 @@ function makeAudio(){
   }
   for(let i=0;i<1500;i++)samples[i]*=i/1500;
   for(let i=1;i<1501;i++)samples[samples.length-i]*=i/1500;
+  const shower=audio.createBufferSource(),hiss=audio.createBiquadFilter();
+  const rainBed=audio.createBuffer(2,audio.sampleRate*3,audio.sampleRate);
+  for(let ch=0;ch<2;ch++){
+    const track=rainBed.getChannelData(ch);
+    for(let i=0;i<track.length;i++)track[i]=Math.random()*2-1;
+  }
+  shower.buffer=rainBed;shower.loop=true;
+  hiss.type='bandpass';hiss.frequency.value=2900;hiss.Q.value=.55;
+  rainGain=audio.createGain();rainGain.gain.value=0;
+  shower.connect(hiss);hiss.connect(rainGain);rainGain.connect(master);shower.start();
   const wind=audio.createBufferSource();wind.buffer=buffer;wind.loop=true;
   const filter=audio.createBiquadFilter();filter.type='bandpass';filter.frequency.value=420;filter.Q.value=.74;
   windGain=audio.createGain();windGain.gain.value=.62;
@@ -3950,7 +4055,7 @@ function tick(ms){
     cam=autoCamera(t);
     if(loopNumber!==loop){
       for(const effect of effects)effect.played=false;
-      loopNumber=loop;candleProgress=0;
+      loopNumber=loop;tourStrike=0;candleProgress=0;
     }
     for(let i=0;i<cues.length;i++)effects[i].phase=t-cues[i].at;
     document.body.classList.toggle('display-idle',now-lastInput>3);
@@ -3966,6 +4071,7 @@ function tick(ms){
   }
   const phases=mode==='menu'?[-10,-10,-10]:effects.map(effect=>effect.phase);
   if(mode!=='menu')candleProgress=advanceCandles(candleProgress,cam,min(.4,frameDelta));
+  weatherAt(mode==='display'?tourTime:mode==='menu'?8:now-loopStart);
   look(cam,reduced.matches&&mode==='menu'?0:now-sceneStart,phases,storm(now),mode==='menu'?0:candleProgress,mode==='walking');
   woodlandAmbience(now,cam);
   if(soundOn)audioSpace(cam);
