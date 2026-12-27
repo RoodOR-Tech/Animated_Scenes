@@ -1436,11 +1436,73 @@ function buildWorld(lite=false) {
     const x=bank?rr(23,41)*side:rr(-39,39),z=bank?rr(15,61):rr(40,62);
     distantTree(x,z,rr(5.7,12.5),i%4!==0);
   }
-  for(let i=0;i<115;i++){
-    const x=rr(-13,13),z=rr(5,33), y=ground(x,z)+rr(.24,3.2),w=rr(.006,.018);
-    triangle([x-w,y-w,z],[x+w,y-w,z],[x,y+w,z],[.76,.69,.42],DUST,[0,0,-1]);
+  // Reserve a contiguous tail for moving geometry. Static scenery stays on the GPU.
+  rseed(927);
+  airborne.length=0;
+  for(let i=0;i<leafCount+fireflyCount;i++){
+    const bug=i>=leafCount,phase=rr(0,TAU),z=rr(5.6,22.3);
+    const x=bug?(i%2?1:-1)*rr(2.8,11.5):rr(-6.4,1.2);
+    airborne.push({bug,x,z,phase,base:ground(x,z),speed:rr(.8,1.2),size:bug?rr(.012,.025):rr(.062,.119)});
+    for(let j=0;j<(bug?2:4);j++)triangle([0,0,0],[0,0,0],[0,0,0],stone,bug?DUST:29,[0,1,0]);
   }
 }
+
+const airborne=[],leafCount=52,fireflyCount=80;
+const airBuffer=new Float32Array((leafCount*4+fireflyCount*2)*30);
+function animateAir(mesh,data,faces){
+  const start=mesh.length-airBuffer.length,t=reduced.matches?0:data[3];
+  let cursor=0;
+  function face(a,b,c,r,g,blue,kind){
+    const n=norm(cross(sub(b,a),sub(c,a)));
+    for(const p of [a,b,c]){
+      airBuffer.set(p,cursor);airBuffer.set(n,cursor+3);
+      airBuffer[cursor+6]=r;airBuffer[cursor+7]=g;airBuffer[cursor+8]=blue;
+      airBuffer[cursor+9]=kind;cursor+=10;
+    }
+  }
+  for(const {bug,x,z,phase:p,base,speed,size} of airborne){
+    const age=t*speed;
+    if(bug){
+      // Small, independently pulsing lights among the graves. Depth testing hides them behind stone.
+      const a=x+.51*sin(.78*age+p),b=base+.86+.31*sin(age+p)+.17*cos(p*4),c=z+.43*cos(.59*age+p);
+      const range=hypot(a-data[0],b-data[1],c-data[2]);
+      const pulse=sstep(-.18,.93,sin(age*1.84+p+.47*sin(age*.57+p)));
+      const k=pulse*sstep(1.6,3.7,range)*(1-sstep(17,26,range));
+      const radius=max(size,min(.049,range*.0042))*Math.sqrt(k);
+      const point=(u,v)=>[a+radius*(u*data[4]+v*data[8]),b+radius*v*data[9],c+radius*(u*data[6]+v*data[10])];
+      const l=point(-1,0),r=point(1,0),top=point(0,1),bottom=point(0,-1);
+      face(l,top,r,1.7*k,2.05*k,.52*k,DUST);
+      face(l,r,bottom,1.7*k,2.05*k,.52*k,DUST);
+      continue;
+    }
+    // A leaf loses height as it crosses the path, rolling about its midrib.
+    const u=(age*.125+p/TAU)%1,flutter=age*4.3+p;
+    const a=x+u*6.4+data[327]+.16*sin(flutter);
+    const c=z-u*1.1+.29*cos(age*1.8+p);
+    const b=base+.18+(1-u)*(2.65+1.14*sin(p*3))+.13*sin(flutter*.7);
+    const w=size*sstep(0,.09,u)*(1-sstep(.86,1,u))*sstep(.52,1.65,hypot(a-data[0],b-data[1],c-data[2]));
+    const yaw=p+age*1.2,roll=flutter+.64*cos(p+age);
+    const point=(s,q)=>[a+w*(s*cos(yaw)-q*sin(yaw)*cos(roll)),b+w*(q*sin(roll)+s*.32*cos(flutter)),c+w*(s*sin(yaw)+q*cos(yaw)*cos(roll))];
+    const stem=point(-1,0),tip=point(1,0),ridge=[a,b+.17*w,c];
+    for(const side of [-1,1]){
+      const wing=point(-.12,side*.47),red=.54+.16*sin(p);
+      face(stem,ridge,wing,red,.245,.065,29);
+      face(ridge,tip,wing,red*.9,.19,.048,29);
+    }
+  }
+  if(faces){
+    mesh.set(airBuffer,start);
+    for(let i=0,j=start/30*7;i<cursor;i+=30,j+=7){
+      for(let k=0;k<3;k++){
+        faces[j+k]=(airBuffer[i+k]+airBuffer[i+10+k]+airBuffer[i+20+k])/3;
+        faces[j+4+k]=airBuffer[i+6+k];
+      }
+      faces[j+3]=max(0,airBuffer[i+4]);
+    }
+  }
+  return airBuffer;
+}
+
 
 
 const haunts=[
@@ -1796,7 +1858,7 @@ for(let i=0;i<colorResponse.length;i++)colorResponse[i]=round(255*pow(filmic(i/5
 const gpuSource = /* wgsl */ `
 struct Camera {
   eye: vec4f, right: vec4f, up: vec4f, forward: vec4f,
-  state: vec4f, lanterns: array<vec4f,4>, tomb: vec4f, actors: array<vec4f,2>, lightMatrix: array<vec4f,3>, joints: array<vec4f,18>, scareLights: array<vec4f,2>, guardian: array<vec4f,3>, vault: vec4f, beaks: vec4f, motion: array<vec4f,39>, gait: vec4f
+  state: vec4f, lanterns: array<vec4f,4>, tomb: vec4f, actors: array<vec4f,2>, lightMatrix: array<vec4f,3>, joints: array<vec4f,18>, scareLights: array<vec4f,2>, guardian: array<vec4f,3>, vault: vec4f, beaks: vec4f, motion: array<vec4f,39>, gait: vec4f, lampPower: vec4f, wind: vec4f
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var shadowDepth: texture_2d<f32>;
@@ -1867,7 +1929,7 @@ fn glare(dir:vec3f,depth:f32)->vec3f{
     var c:vec3f;var power:f32;var size:f32;var tint:vec3f;
     if(i<4u){
       c=camera.lanterns[i].xyz+vec3f(0.,.06,0.);size=1.;tint=vec3f(1.,.50,.17);
-      power=.84+.10*sin(t*8.7+f32(i)*3.7)+.06*sin(t*13.2+f32(i)*21.);
+      power=camera.lampPower[i];
     }else{
       c=flames[i-4u];size=.62;tint=vec3f(1.,.56,.21);
       power=.72*wickLevel(c.z,camera.tomb.w)*(.94+.06*sin(t*9.+c.z));
@@ -1916,20 +1978,20 @@ fn atmosphere(dir:vec3f,depth:f32)->vec4f{
   for(var i=0;i<9;i++){
     let p=camera.eye.xyz+dir*((f32(i)+.58)*dt);
     let y=max(0.,p.y-.036*p.z-.065);
-    let flow=p.xz+vec2f(-.67,.13)*camera.eye.w;
+    let flow=p.xz+vec2f(-camera.wind.x,camera.wind.y);
     let warp=cloud(flow*.23);
-    let fold=.5+.5*cos(flow.x*1.14+flow.y*.23+4.2*warp+.7*sin(flow.y*.71+camera.eye.w*.18));
+    let fold=.5+.5*cos(flow.x*1.14+flow.y*.23+4.2*warp+.7*sin(flow.y*.71+camera.wind.z*.18));
     let bank=smoothstep(.24,.94,fold)*(.45+.55*warp);
     let dy=(y-(.12+.41*bank))/(.15+.22*bank);
     let spill=exp(-distance(p,vec3f(0.,.97,22.6))*.57)*camera.vault.z;
     let outside=1.-(1.-smoothstep(2.45,2.99,abs(p.x)))*smoothstep(23.0,24.4,p.z)*(1.-smoothstep(32.7,33.2,p.z));
-    let density=.0028+outside*(.038*exp(-y*2.5)+.36*bank*exp(-dy*dy))+.043*spill*exp(-y*.9)+(1.-outside)*.034;
+    let density=.0028+outside*(.038*exp(-y*2.5)+.085*max(0.,warp-.31)*exp(-y*6.)+.36*bank*exp(-dy*dy))+.043*spill*exp(-y*.9)+(1.-outside)*.034;
     let amount=1.-exp(-density*dt);
     var energy=(vec3f(.084,.119,.173)+vec3f(.15,.20,.27)*lobe*moonVisibility(p,.11))*mix(.10,1.,outside);
     energy+=vec3f(.58,.73,.96)*camera.vault.w*mix(.15,1.,outside);
     for(var j=0u;j<4u;j++){
       let diff=camera.lanterns[j].xyz-p;
-      energy+=vec3f(.72,.29,.065)*.73/(1.+dot(diff,diff)*1.20);
+      energy+=vec3f(.72,.29,.065)*.84*camera.lampPower[j]/(1.+dot(diff,diff)*1.20);
     }
     let nearVault=length(p-camera.tomb.xyz);
     energy+=vec3f(1.,.53,.22)*camera.vault.x*.89/(1.+nearVault*nearVault*.77);
@@ -2005,7 +2067,6 @@ fn actorIndex(mat:f32)->i32{
     p=p+vec3f(sin(t*6.1+c.z*5.)+.4*sin(t*15.+c.x*9.),0.,cos(t*7.3+c.x*4.))*.0055*up*up;
     p.y+=up*flameHeight(f)*.10*sin(t*11.+c.z*3.);
   }
-  if(mat==6.){p+=vec3f(sin(t*.79+pos.z)*.63,sin(t*1.1+pos.x)*.29,cos(t*.66+pos.x)*.41);}
   let actor=actorIndex(mat);
   if(actor>=0){p+=camera.actors[u32(actor)].xyz;}
   if(mat==13. || mat==14.){
@@ -2110,7 +2171,7 @@ fn actorIndex(mat:f32)->i32{
     let light=camera.lanterns[j].xyz-p;
     let distance=length(light);
     let facing=max(.18,dot(n,light/max(.1,distance)));
-    let flicker=.84+.10*sin(t*8.7+f32(j)*3.7)+.06*sin(t*13.2+f32(j)*21.);
+    let flicker=camera.lampPower[j];
     let reflection=pow(max(0.,normalize(view+light/max(.001,distance)).y),72.);
     color+=vec3f(.98,.49,.18)*wet*reflection*.94*flicker/(1.+distance*.33);
     color+=vec3f(.92,.44,.17)*base*(2.8*facing/(1.+distance*distance*.85))*flicker;
@@ -2139,14 +2200,9 @@ fn actorIndex(mat:f32)->i32{
     if(layer==8){color=base*(vec3f(.49,.52,.55)*(.25+.57*front)+vec3f(.86,.46,.22)*warmth)*silhouette;}
     color*=.08+.92*smoothstep(.021,.31,tombOn);
   }
-  if(kind==3.){color=vec3f(2.6,1.37,.39)*(.88+.085*sin(t*9.+p.z)+.06*sin(t*22.));}
+  if(kind==3.){color=vec3f(2.6,1.37,.39)*camera.lampPower[select(0u,2u,p.z>9.)+select(0u,1u,p.x>0.)];}
   
-  if(kind==6.){
-    if(dist<1.5){discard;}
-    let glimmer=.5+.5*sin(t*1.9+p.z*35.+p.x*19.);
-    if(glimmer<.30){discard;}
-    color=vec3f(.51,.47,.26)*glimmer;
-  }
+  if(kind==6.){color=input.col;}
   if(kind==8.){color=base*(.14+tombOn*.49)+vec3f(.14,.052,.012)*warmth;}
   if(kind==15.){color*=mix(1.,.22+tombOn*.48,interior*select(0.,1.,abs(p.x)<.98 && p.y<4.4));}
   var room=(1.-smoothstep(2.6,2.85,abs(p.x)))*smoothstep(23.6,24.85,p.z)*(1.-smoothstep(32.9,33.2,p.z))*(1.-smoothstep(4.5,5.0,p.y));
@@ -2237,7 +2293,7 @@ async function webgpu(canvas, mesh, moonDepth, adapter) {
     usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST|GPUTextureUsage.RENDER_ATTACHMENT});
   gpu.queue.copyExternalImageToTexture({source:nightSky},{texture:skyMap},[nightSky.width,nightSky.height]);
   const detailSampler=gpu.createSampler({addressModeU:'repeat',addressModeV:'repeat',magFilter:'linear',minFilter:'linear',mipmapFilter:'linear',maxAnisotropy:4});
-  const params=gpu.createBuffer({size:1280,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+  const params=gpu.createBuffer({size:1312,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
   const vbo=gpu.createBuffer({size:mesh.byteLength,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST});
   gpu.queue.writeBuffer(vbo,0,mesh);
   const shadow=gpu.createTexture({size:[shadowSize,shadowSize],format:'r32float',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST});
@@ -2283,6 +2339,7 @@ async function webgpu(canvas, mesh, moonDepth, adapter) {
   }
   function draw(data) {
     gpu.queue.writeBuffer(params,0,data);
+    gpu.queue.writeBuffer(vbo,mesh.byteLength-airBuffer.byteLength,animateAir(mesh,data));
     const enc=gpu.createCommandEncoder(), pass=enc.beginRenderPass({
       colorAttachments:[{view:sampledColor.createView(),resolveTarget:hdr.createView(),clearValue:[0,0,0,1],loadOp:'clear',storeOp:'discard'}],
       depthStencilAttachment:{view:zBuffer.createView(),depthClearValue:1,depthLoadOp:'clear',depthStoreOp:'discard'}});
@@ -2301,7 +2358,7 @@ async function webgpu(canvas, mesh, moonDepth, adapter) {
 const commonGL = `
 precision highp float;
 precision highp int;
-uniform vec4 eye, right, up, forward, state, lantern[4], tomb, actors[2], lightMatrix[3], joints[18], scareLights[2], guardian[3], vault, beaks, motion[39], gait;
+uniform vec4 eye, right, up, forward, state, lantern[4], tomb, actors[2], lightMatrix[3], joints[18], scareLights[2], guardian[3], vault, beaks, motion[39], gait, lampPower, wind;
 uniform highp sampler2D shadowDepth;
 uniform highp sampler2DArray detailMaps;
 uniform highp sampler2D skyMap;
@@ -2346,7 +2403,7 @@ vec3 glare(vec3 dir,float depth){
     vec3 c;float power,size;vec3 tint;
     if(i<4){
       c=lantern[i].xyz+vec3(0.,.06,0.);size=1.;tint=vec3(1.,.50,.17);
-      power=.84+.10*sin(t*8.7+float(i)*3.7)+.06*sin(t*13.2+float(i)*21.);
+      power=lampPower[i];
     }else{
       c=flames[i-4];size=.62;tint=vec3(1.,.56,.21);
       power=.72*wickLevel(c.z,tomb.w)*(.94+.06*sin(t*9.+c.z));
@@ -2395,20 +2452,20 @@ vec4 atmosphere(vec3 dir,float depth){
   for(int i=0;i<9;i++){
     vec3 p=eye.xyz+dir*((float(i)+.58)*dt);
     float y=max(0.,p.y-.036*p.z-.065);
-    vec2 flow=p.xz+vec2(-.67,.13)*eye.w;
+    vec2 flow=p.xz+vec2(-wind.x,wind.y);
     float warp=cloud(flow*.23);
-    float fold=.5+.5*cos(flow.x*1.14+flow.y*.23+4.2*warp+.7*sin(flow.y*.71+eye.w*.18));
+    float fold=.5+.5*cos(flow.x*1.14+flow.y*.23+4.2*warp+.7*sin(flow.y*.71+wind.z*.18));
     float bank=smoothstep(.24,.94,fold)*(.45+.55*warp);
     float dy=(y-(.12+.41*bank))/(.15+.22*bank);
     float spill=exp(-distance(p,vec3(0.,.97,22.6))*.57)*vault.z;
     float outside=1.-(1.-smoothstep(2.45,2.99,abs(p.x)))*smoothstep(23.0,24.4,p.z)*(1.-smoothstep(32.7,33.2,p.z));
-    float density=.0028+outside*(.038*exp(-y*2.5)+.36*bank*exp(-dy*dy))+.043*spill*exp(-y*.9)+(1.-outside)*.034;
+    float density=.0028+outside*(.038*exp(-y*2.5)+.085*max(0.,warp-.31)*exp(-y*6.)+.36*bank*exp(-dy*dy))+.043*spill*exp(-y*.9)+(1.-outside)*.034;
     float amount=1.-exp(-density*dt);
     vec3 energy=(vec3(.084,.119,.173)+vec3(.15,.20,.27)*lobe*moonVisibility(p,.11))*mix(.10,1.,outside);
     energy+=vec3(.58,.73,.96)*vault.w*mix(.15,1.,outside);
     for(int j=0;j<4;j++){
       vec3 diff=lantern[j].xyz-p;
-      energy+=vec3(.72,.29,.065)*.73/(1.+dot(diff,diff)*1.20);
+      energy+=vec3(.72,.29,.065)*.84*lampPower[j]/(1.+dot(diff,diff)*1.20);
     }
     float nearVault=length(p-tomb.xyz);
     energy+=vec3(1.,.53,.22)*vault.x*.89/(1.+nearVault*nearVault*.77);
@@ -2509,7 +2566,6 @@ void main(){
     p.xz+=vec2(sin(t*6.1+c.z*5.)+.4*sin(t*15.+c.x*9.),cos(t*7.3+c.x*4.))*.0055*up*up;
     p.y+=up*flameHeight(f)*.10*sin(t*11.+c.z*3.);
   }
-  if(mat==6.)p+=vec3(sin(t*.79+pos.z)*.63,sin(t*1.1+pos.x)*.29,cos(t*.66+pos.x)*.41);
   int actor=actorIndex(mat);
   if(actor>=0)p+=actors[actor].xyz;
   if(mat==13. || mat==14.){
@@ -2611,7 +2667,7 @@ void main(){
     vec3 light=lantern[i].xyz-p;
     float dist=length(light);
     float facing=max(.18,dot(normal,light/max(.1,dist)));
-    float flicker=.84+.10*sin(t*8.7+float(i)*3.7)+.06*sin(t*13.2+float(i)*21.);
+    float flicker=lampPower[i];
     float reflection=pow(max(0.,normalize(wetView+light/max(.001,dist)).y),72.);
     color+=vec3(.98,.49,.18)*wet*reflection*.94*flicker/(1.+dist*.33);
     color+=vec3(.92,.44,.17)*base*(2.8*facing/(1.+dist*dist*.85))*flicker;
@@ -2638,14 +2694,9 @@ void main(){
     if(layer==8)color=base*(vec3(.49,.52,.55)*(.25+.57*front)+vec3(.86,.46,.22)*warmth)*vault.y;
     color*=.08+.92*smoothstep(.021,.31,tombOn);
   }
-  if(kind==3.)color=vec3(2.6,1.37,.39)*(.88+.085*sin(t*9.+p.z)+.06*sin(t*22.));
+  if(kind==3.)color=vec3(2.6,1.37,.39)*lampPower[(p.z>9.?2:0)+(p.x>0.?1:0)];
   
-  if(kind==6.){
-    if(dist<1.5)discard;
-    float glimmer=.5+.5*sin(t*1.9+p.z*35.+p.x*19.);
-    if(glimmer<.30)discard;
-    color=vec3(.51,.47,.26)*glimmer;
-  }
+  if(kind==6.){color=col;}
   if(kind==8.)color=base*(.14+tombOn*.49)+vec3(.14,.052,.012)*warmth;
   if(kind==15.)color*=mix(1.,.22+tombOn*.48,interior*((abs(p.x)<.98&&p.y<4.4)?1.:0.));
   float room=(1.-smoothstep(2.6,2.85,abs(p.x)))*smoothstep(23.6,24.85,p.z)*(1.-smoothstep(32.9,33.2,p.z))*(1.-smoothstep(4.5,5.0,p.y));
@@ -2716,7 +2767,7 @@ function webgl(canvas, mesh, moonDepth){
     gl.attachShader(p,vs);gl.attachShader(p,fs);gl.linkProgram(p);
     if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(p));
     gl.deleteShader(vs);gl.deleteShader(fs);
-    const u=['eye','right','up','forward','state','lantern[0]','tomb','actors[0]','lightMatrix[0]','shadowDepth','joints[0]','scareLights[0]','guardian[0]','vault','beaks','motion[0]','gait'].map(name=>gl.getUniformLocation(p,name));
+    const u=['eye','right','up','forward','state','lantern[0]','tomb','actors[0]','lightMatrix[0]','shadowDepth','joints[0]','scareLights[0]','guardian[0]','vault','beaks','motion[0]','gait','lampPower','wind'].map(name=>gl.getUniformLocation(p,name));
     return {p,u};
   }
   const shadow=gl.createTexture();
@@ -2762,11 +2813,14 @@ function webgl(canvas, mesh, moonDepth){
     gl.uniform4fv(pass.u[12],data,140,12);
     gl.uniform4fv(pass.u[13],data,152,4);gl.uniform4fv(pass.u[14],data,156,4);
     gl.uniform4fv(pass.u[15],data,160,156);gl.uniform4fv(pass.u[16],data,316,4);
+    gl.uniform4fv(pass.u[17],data,320,4);gl.uniform4fv(pass.u[18],data,324,4);
     for(let i=0;i<5;i++)gl.uniform4fv(pass.u[i],data,i*4,4);
     gl.uniform4fv(pass.u[5],data,20,16);gl.uniform4fv(pass.u[6],data,36,4);gl.uniform4fv(pass.u[7],data,40,8);
   }
   function resize(w,h){canvas.width=w;canvas.height=h;gl.viewport(0,0,w,h);}
   function draw(data){
+    gl.bindBuffer(gl.ARRAY_BUFFER,vbo);
+    gl.bufferSubData(gl.ARRAY_BUFFER,mesh.byteLength-airBuffer.byteLength,animateAir(mesh,data));
     gl.clear(gl.DEPTH_BUFFER_BIT);
     gl.disable(gl.DEPTH_TEST);gl.bindVertexArray(empty);
     uniforms(sky,data);gl.drawArrays(gl.TRIANGLES,0,3);
@@ -2958,7 +3012,7 @@ function software(canvas, mesh, moonDepth){
               const lx=frameLights[k]-px,ly=frameLights[k+1]-py,lz=frameLights[k+2]-pz;
               const d=sqrt(lx*lx+ly*ly+lz*lz),il=1/max(.03,d);
               const hx=vx*iv+lx*il,hy=vy*iv+ly*il,hz=vz*iv+lz*il;
-              const highlight=wet*max(0,hy/max(.001,sqrt(hx*hx+hy*hy+hz*hz)))**72/(1+.33*d);
+              const highlight=frameLights[320+(k-20)/4]*wet*max(0,hy/max(.001,sqrt(hx*hx+hy*hy+hz*hz)))**72/(1+.33*d);
               red+=123*highlight;green+=66*highlight;blue+=24*highlight;
             }
             red=mix(red,34,far*.74);green=mix(green,45,far*.74);blue=mix(blue,62,far*.74);
@@ -3023,13 +3077,13 @@ function software(canvas, mesh, moonDepth){
         const dist=(k+.61)*step,x=ex+dx*dist,y=ey+dy*dist,z=ez+dz*dist;
         const altitude=y-.036*z;
         if(altitude<-.46||altitude>7.5)continue;
-        const flow=x-t*.67,along=z+t*.13,warp=texture(flow*2.3,along*2.3);
-        const fold=.5+.5*cos(flow*1.14+along*.23+4.2*warp+.7*sin(along*.71+t*.18));
+        const flow=x-data[324],along=z+data[325],warp=texture(flow*2.3,along*2.3);
+        const fold=.5+.5*cos(flow*1.14+along*.23+4.2*warp+.7*sin(along*.71+data[326]*.18));
         const bank=sstep(.24,.94,fold)*(.45+.55*warp),low=max(0,altitude-.065);
         const band=(low-.12-.41*bank)/(.15+.22*bank);
         const outside=1-(1-sstep(2.45,2.99,abs(x)))*sstep(23,24.4,z)*(1-sstep(32.7,33.2,z));
         const door=exp(-.72*(abs(x)+abs(z-22.69)));
-        const density=.0028+outside*(.038*exp(-low*2.5)+.36*bank*exp(-band*band))+data[154]*door*.10*exp(-2.6*low);
+        const density=.0028+outside*(.038*exp(-low*2.5)+.085*max(0,warp-.31)*exp(-low*6)+.36*bank*exp(-band*band))+data[154]*door*.10*exp(-2.6*low);
         const lit=visibility(x,y,z,.11);
         const visible=density*step*max(.13,exp(-extinction));
         extinction+=density*step;
@@ -3039,7 +3093,7 @@ function software(canvas, mesh, moonDepth){
         for(let l=20;l<36;l+=4){
           const ax=x-data[l],ay=y-data[l+1],az=z-data[l+2];
           const d2=ax*ax+ay*ay+az*az;
-          if(d2<19)warm+=visible*1.85/(1+d2*1.1);
+          if(d2<19)warm+=visible*2.12*data[320+(l-20)/4]/(1+d2*1.1);
         }
       }
       const haze=clamp(extinction*.74,0,.55);
@@ -3065,7 +3119,7 @@ function software(canvas, mesh, moonDepth){
       if(depth[floor(px)+floor(py)*w]>1/max(.1,d-.21))continue;
       const rad=clamp(h*.29/d,3,55);
       const glow=ctx.createRadialGradient(px,py,0,px,py,rad);
-      glow.addColorStop(0,'rgba(255,171,78,'+(.47+.12*sin(t*9+i))+')');
+      glow.addColorStop(0,'rgba(255,171,78,'+(.54*data[320+(i-20)/4])+')');
       glow.addColorStop(.22,'rgba(243,145,57,.16)');
       glow.addColorStop(1,'rgba(228,104,32,0)');
       ctx.fillStyle=glow;ctx.fillRect(px-rad,py-rad,rad*2,rad*2);
@@ -3076,6 +3130,7 @@ function software(canvas, mesh, moonDepth){
   function draw(data){
     const [ex,ey,ez,t,rx,,rz,lx,ux,uy,uz,ly,fx,fy,fz]=data;
     ray.set([ex,ez,fx,fz,rx/lx,rz/lx,ux/ly,uz/ly,ey,fy,uy/ly,t,data[37]]);
+    animateAir(mesh,data,faces);
     frameLights=data;sky(data);
     pixels.fill(0);depth.fill(0);
     const tombOn=data[152];
@@ -3120,10 +3175,7 @@ function software(canvas, mesh, moonDepth){
         xa=sin(x0*41)*age*.33;ya=age*1.1-age*age*.77;za=cos(z0*37)*age*.35;
       }
       if(kind===5)xa=max(0,y0-z0*.036)*.13*sin(t*1.5+z0*3.2+x0);
-      if(kind===6){
-        if(sin(t*1.9+z0*35+x0*19)<-.38)continue;
-        xa=sin(t*.79+z0)*.63;ya=sin(t*1.1+x0)*.29;za=cos(t*.66+x0)*.41;
-      }
+      if(kind===6 && !faces[j+4])continue;
       const pose=kind===22?304:kind<=-7?160+36*(floor(mesh[i+8])-17)+12*(-kind-7):-1;
       if(pose>=0){
         const m=pose,px=x0,py=y0,pz=z0;
@@ -3227,7 +3279,7 @@ function software(canvas, mesh, moonDepth){
         const dx=data[l]-x0,dy=data[l+1]-y0,dz=data[l+2]-z0;
         const d2=dx*dx+dy*dy+dz*dz;
         if(d2>48)continue;
-        const light=(.86+.13*sin(t*8.7+l*3.7))*1.38/(1+d2*.85);
+        const light=data[320+(l-20)/4]*1.38/(1+d2*.85);
         r+=.92*red*light;g+=.44*green*light;b+=.17*blue*light;
       }
       for(let lightIndex=132;lightIndex<140;lightIndex+=4){
@@ -3261,8 +3313,8 @@ function software(canvas, mesh, moonDepth){
           r=(.083+.22*key+.31*warm*candleSide)*dim;g=(.079+.16*key+.19*warm*candleSide)*dim;b=(.082+.13*key+.083*warm*candleSide)*dim;
         }
       }
-      if(kind===3){const glow=.91+.087*sin(t*9+z0);r=glow;g=glow*.63;b=glow*.30;}
-      if(kind===6){r=.44;g=.39;b=.18;}
+      if(kind===3){const glow=data[320+(z0>9?2:0)+(x0>0?1:0)];r=glow;g=glow*.63;b=glow*.30;}
+      if(kind===6){r=red;g=green;b=blue;}
 
       if(kind===8){
         const color=.14+tombOn*.49;
@@ -3325,7 +3377,7 @@ const walkButton=$('walk'), displayButton=$('display'), fullButton=$('full'), so
 const small=matchMedia('(pointer: coarse)');
 const reduced=matchMedia('(prefers-reduced-motion: reduce)');
 const pressed=new Set();
-const state=new Float32Array(320);
+const state=new Float32Array(328);
 state.set(bakedProjection,48);
 const totalLoop=55;
 const player={x:.03,z:2.02,y:1.58,yaw:.025,pitch:.09};
@@ -3861,6 +3913,14 @@ function look(camera,time,phases,flash=0,progress=0,walking=false){
   setHauntJoints(state,camera,phases,time);
   const tomb=tombPose(phases[0],time);
   state.set(tomb.body.flat(),140);
+  // One light curve per lantern drives its wick, halo, reflections and fog scattering.
+  const airTime=reduced.matches?0:time,gust=.49*sin(.84*airTime);
+  state.set([.67*airTime+gust,.13*airTime,airTime,gust],324);
+  for(let i=0;i<4;i++){
+    const phase=i*4.31;
+    state[320+i]=.87+.055*sin(airTime*4.7+phase)+.038*sin(airTime*9.1+phase*3)
+      -.095*pow(max(0,sin(airTime*1.8+phase)),8);
+  }
   state[39]=progress;
   const entryGlow=wickLevel(tombZ+1.19,progress)*(.90+.025*sin(time*9)+.075*tomb.light);
   state.set([entryGlow,tomb.visible,tomb.veil,flash],152);
