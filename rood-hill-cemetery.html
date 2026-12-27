@@ -1337,6 +1337,50 @@ function mausoleum(){
 
 
 }
+// Material 9 carries a watcher index, cloth brightness and a feathered hem.
+// These meshes cast no moon shadows and have no collision footprint.
+const watchers=[
+  {x:-4.89,z:12.36,turn:-.73,from:5.2,to:9.1},
+  {x:5.62,z:20.07,turn:.69,from:22.3,to:26.5},
+  {x:1.12,z:12.55,turn:.28,bolt:true},
+  {x:-1.44,z:20.72,turn:-.25,bolt:true}
+];
+const departed=new Set();
+function buildWatcher({x,z,turn},id){
+  const y=ground(x,z),cs=cos(turn),sn=sin(turn);
+  const at=(u,h,d)=>[x+u*cs+d*sn,y+h,z+d*cs-u*sn];
+  // The mantle narrows at the neck and flares over the shoulders into ragged folds.
+  const bands=[[.06,.39,.256],[.39,.31,.21],[1.09,.206,.17],[1.53,.282,.155],
+    [1.64,.214,.135],[1.68,.136,.12],[1.86,.158,.166],[1.99,.109,.127],[2.035,.012,.018]];
+  const ring=(i,j)=>{
+    const [h,w,d]=bands[i],a=j*TAU/24,fold=1+.092*sin(8*a+.8*h);
+    return at(w*fold*cos(a)+.06*(h-1),h+(i===0?.11*sin(j*3.2):0),d*fold*sin(a)-.06*max(0,h-1.4));
+  };
+  for(let j=0;j<24;j++){
+    for(let i=0;i<bands.length-1;i++){
+      const shade=.48+.16*cos(j*TAU/3)+.18*cos(j*TAU/24);
+      quad(ring(i,j),ring(i+1,j),ring(i+1,j+1),ring(i,j+1),[id,shade,i===0?.28:i===1?.69:1],9);
+    }
+    triangle(ring(8,j),at(.062,2.04,-.038),ring(8,j+1),[id,.7,1],9);
+  }
+  // A recessed-looking dark oval framed by the hood, and two hanging sleeves.
+  ellipsoid(at(.05,1.824,-.171),[.104,.134,.071],[id,.036,1],9,12,8);
+  for(const s of [-1,1]){
+    tube([at(.025+s*.198,1.54,0),at(s*.29,1.27,-.019),at(s*.31,.97,-.09),at(s*.32,.79,-.12)],
+      i=>[.092,.074,.066,.10][i],[id,s<0?.37:.57,.92],9,9);
+  }
+}
+function watcherLevels(cam,seconds,flash,walking){
+  for(let i=0;i<watchers.length;i++){
+    const w=watchers[i],d=hypot(cam.x-w.x,cam.z-w.z);
+    if(walking&&d<=3.6)departed.add(i);
+    const fade=sstep(3.6,6.9,d)*(1-sstep(13,18,d));
+    const windowFade=(walking||w.bolt)?1:sstep(w.from,w.from+.92,seconds)*(1-sstep(w.to-.95,w.to,seconds));
+    const strength=w.bolt?-sstep(.12,.62,flash):.78*windowFade;
+    state[332+i]=mode==='menu'||departed.has(i)?0:strength*fade;
+  }
+}
+
 function buildWorld(lite=false) {
   rseed(12);
   const scale=lite?1.02:.70,minX=-41.65,minZ=-20;
@@ -1437,6 +1481,7 @@ function buildWorld(lite=false) {
     distantTree(x,z,rr(5.7,12.5),i%4!==0);
   }
   // Reserve a contiguous tail for moving geometry. Static scenery stays on the GPU.
+  watchers.forEach(buildWatcher);
   rseed(643);
   drops.length=0;
   for(let i=0;i<rainCount;i++){
@@ -1896,7 +1941,7 @@ for(let i=0;i<colorResponse.length;i++)colorResponse[i]=round(255*pow(filmic(i/5
 const gpuSource = /* wgsl */ `
 struct Camera {
   eye: vec4f, right: vec4f, up: vec4f, forward: vec4f,
-  state: vec4f, lanterns: array<vec4f,4>, tomb: vec4f, actors: array<vec4f,2>, lightMatrix: array<vec4f,3>, joints: array<vec4f,18>, scareLights: array<vec4f,2>, guardian: array<vec4f,3>, vault: vec4f, beaks: vec4f, motion: array<vec4f,39>, gait: vec4f, lampPower: vec4f, wind: vec4f, weather: vec4f
+  state: vec4f, lanterns: array<vec4f,4>, tomb: vec4f, actors: array<vec4f,2>, lightMatrix: array<vec4f,3>, joints: array<vec4f,18>, scareLights: array<vec4f,2>, guardian: array<vec4f,3>, vault: vec4f, beaks: vec4f, motion: array<vec4f,39>, gait: vec4f, lampPower: vec4f, wind: vec4f, weather: vec4f, ghosts: vec4f
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var shadowDepth: texture_2d<f32>;
@@ -2299,6 +2344,12 @@ fn actorIndex(mat:f32)->i32{
     body=mix(vec3f(.55,.55,1.05),body,smoothstep(.02,.24,v));
     color=body*burn*(.62+.38*abs(dot(n,view)))*candleFlicker(c,t);
   }
+  if(kind==9.){
+    let level=camera.ghosts[u32(round(input.col.r))];
+    let grainMask=fract(52.982*fract(dot(floor(input.pos.xy),vec2f(.06711,.00584))));
+    if(grainMask>=abs(level)*input.col.b){discard;}
+    color=select(vec3f(.31,.44,.51)*input.col.g,vec3f(.003,.005,.009),level<0.);
+  }
   let air=atmosphere(delta/dist,dist);
   return vec4f(color*air.a+air.rgb+candleHaze(delta/dist,dist)+glare(delta/dist,dist),1);
 }
@@ -2343,7 +2394,7 @@ async function webgpu(canvas, mesh, moonDepth, adapter) {
     usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST|GPUTextureUsage.RENDER_ATTACHMENT});
   gpu.queue.copyExternalImageToTexture({source:nightSky},{texture:skyMap},[nightSky.width,nightSky.height]);
   const detailSampler=gpu.createSampler({addressModeU:'repeat',addressModeV:'repeat',magFilter:'linear',minFilter:'linear',mipmapFilter:'linear',maxAnisotropy:4});
-  const params=gpu.createBuffer({size:1328,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+  const params=gpu.createBuffer({size:1344,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
   const vbo=gpu.createBuffer({size:mesh.byteLength,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST});
   gpu.queue.writeBuffer(vbo,0,mesh);
   const shadow=gpu.createTexture({size:[shadowSize,shadowSize],format:'r32float',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST});
@@ -2408,7 +2459,7 @@ async function webgpu(canvas, mesh, moonDepth, adapter) {
 const commonGL = `
 precision highp float;
 precision highp int;
-uniform vec4 eye, right, up, forward, state, lantern[4], tomb, actors[2], lightMatrix[3], joints[18], scareLights[2], guardian[3], vault, beaks, motion[39], gait, lampPower, wind, weather;
+uniform vec4 eye, right, up, forward, state, lantern[4], tomb, actors[2], lightMatrix[3], joints[18], scareLights[2], guardian[3], vault, beaks, motion[39], gait, lampPower, wind, weather, ghosts;
 uniform highp sampler2D shadowDepth;
 uniform highp sampler2DArray detailMaps;
 uniform highp sampler2D skyMap;
@@ -2809,6 +2860,12 @@ void main(){
     body=mix(vec3(.55,.55,1.05),body,smoothstep(.02,.24,v));
     color=body*burn*(.62+.38*abs(dot(normal,wetView)))*candleFlicker(c,t);
   }
+  if(kind==9.){
+    float level=ghosts[int(round(col.r))];
+    float grainMask=fract(52.982*fract(dot(floor(gl_FragCoord.xy),vec2(.06711,.00584))));
+    if(grainMask>=abs(level)*col.b)discard;
+    color=level<0.?vec3(.003,.005,.009):vec3(.31,.44,.51)*col.g;
+  }
   vec4 air=atmosphere(delta/dist,dist);
   outColor=vec4(filmic(color*air.a+air.rgb+candleHaze(delta/dist,dist)+glare(delta/dist,dist)),1.);
 }
@@ -2829,7 +2886,7 @@ function webgl(canvas, mesh, moonDepth){
     gl.attachShader(p,vs);gl.attachShader(p,fs);gl.linkProgram(p);
     if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(p));
     gl.deleteShader(vs);gl.deleteShader(fs);
-    const u=['eye','right','up','forward','state','lantern[0]','tomb','actors[0]','lightMatrix[0]','shadowDepth','joints[0]','scareLights[0]','guardian[0]','vault','beaks','motion[0]','gait','lampPower','wind','weather'].map(name=>gl.getUniformLocation(p,name));
+    const u=['eye','right','up','forward','state','lantern[0]','tomb','actors[0]','lightMatrix[0]','shadowDepth','joints[0]','scareLights[0]','guardian[0]','vault','beaks','motion[0]','gait','lampPower','wind','weather','ghosts'].map(name=>gl.getUniformLocation(p,name));
     return {p,u};
   }
   const shadow=gl.createTexture();
@@ -2875,7 +2932,7 @@ function webgl(canvas, mesh, moonDepth){
     gl.uniform4fv(pass.u[12],data,140,12);
     gl.uniform4fv(pass.u[13],data,152,4);gl.uniform4fv(pass.u[14],data,156,4);
     gl.uniform4fv(pass.u[15],data,160,156);gl.uniform4fv(pass.u[16],data,316,4);
-    gl.uniform4fv(pass.u[17],data,320,4);gl.uniform4fv(pass.u[18],data,324,4);gl.uniform4fv(pass.u[19],data,328,4);
+    gl.uniform4fv(pass.u[17],data,320,4);gl.uniform4fv(pass.u[18],data,324,4);gl.uniform4fv(pass.u[19],data,328,4);gl.uniform4fv(pass.u[20],data,332,4);
     for(let i=0;i<5;i++)gl.uniform4fv(pass.u[i],data,i*4,4);
     gl.uniform4fv(pass.u[5],data,20,16);gl.uniform4fv(pass.u[6],data,36,4);gl.uniform4fv(pass.u[7],data,40,8);
   }
@@ -3020,7 +3077,7 @@ function software(canvas, mesh, moonDepth){
       ctx.fillStyle=cloud;ctx.fillRect(-1,-1,2,2);ctx.restore();
     }
   }
-  function raster(ax,ay,az,bx,by,bz,cx,cy,cz,r,g,b,material,layerIndex,uvA,uvB,uvC,lightA=0,lightB=0,lightC=0){
+  function raster(ax,ay,az,bx,by,bz,cx,cy,cz,r,g,b,material,layerIndex,uvA,uvB,uvC,lightA=0,lightB=0,lightC=0,opacity=1){
     const x0=max(0,floor(min(ax,bx,cx))),x1=min(w-1,Math.ceil(max(ax,bx,cx)));
     const y0=max(0,floor(min(ay,by,cy))),y1=min(h-1,Math.ceil(max(ay,by,cy)));
     if(x0>x1||y0>y1)return;
@@ -3043,11 +3100,12 @@ function software(canvas, mesh, moonDepth){
         if(a*sign<0||d*sign<0||(area-a-d)*sign<0)continue;
         const z=cz+zA*a+zB*d;
         if(z<=depth[off])continue;
+        if(material===9&&((52.982*((.06711*x+.00584*y)%1))%1)>=opacity)continue;
 
         const shade=lightC+lightX*a+lightY*d;
         let red=r+shade*.90,green=g+shade,blue=b+shade*1.05;
         const f=twinkle[off]>>2;
-        if(layerIndex<11 && material>=0 && material!==3 && material!==6 && material!==28){
+        if(material!==9 && layerIndex<11 && material>=0 && material!==3 && material!==6 && material!==28){
           const sx=(x+.5)/w*2-1, sy=1-(y+.5)/h*2;
           const px=ray[0]+(ray[2]+sx*ray[4]+sy*ray[6])/z;
           const pz=ray[1]+(ray[3]+sx*ray[5]+sy*ray[7])/z;
@@ -3215,6 +3273,8 @@ function software(canvas, mesh, moonDepth){
       const packed=(mesh[i+8]-floor(mesh[i+8]))*10+.0001;
       const matrix=guardian?140:60+floor(packed)*12;
       const weight=guardian?1:clamp((packed-floor(packed))/.65,0,1);
+      const ghost=kind===9?data[332+round(mesh[i+6])]:0;
+      if(kind===9&&!ghost)continue;
       if(kind===7&&data[155]<.025)continue;
       if(kind===-4||kind===-5){
         const lift=data[kind===-4?23:27];if(lift<.01)continue;
@@ -3427,6 +3487,10 @@ function software(canvas, mesh, moonDepth){
         const burn=wickLevel(z0,data[39]),flicker=.94+.06*sin(t*9+z0);
         r=4.1*burn*flicker;g=1.95*burn*burn*flicker;b=.44*burn*burn*flicker;
       }
+      if(kind===9){
+        const shade=faces[j+5];
+        r=ghost<0?.003:.31*shade;g=ghost<0?.005:.44*shade;b=ghost<0?.009:.51*shade;
+      }
       const bottom=exp(-2.4*max(0,y0-z0*.036-.13));
       const murk=.025+.071*cloudValue(x0*.16+t*.12,z0*.17-t*.035);
       const haze=1-exp(-distance*(.008+bottom*murk*.17));
@@ -3436,7 +3500,7 @@ function software(canvas, mesh, moonDepth){
       b=colorResponse[clamp(round(mix(b,.247,range)*512),0,1023)];
       for(let v=1;v<count-1;v++){
         const a=v*3,c=a+3;
-        raster(poly[0],poly[1],poly[2],poly[a],poly[a+1],poly[a+2],poly[c],poly[c+1],poly[c+2],r,g,b,kind,layer,0,v*2,(v+1)*2,0,levels[v]||0,levels[v+1]||0);
+        raster(poly[0],poly[1],poly[2],poly[a],poly[a+1],poly[a+2],poly[c],poly[c+1],poly[c+2],r,g,b,kind,layer,0,v*2,(v+1)*2,0,levels[v]||0,levels[v+1]||0,kind===9?abs(ghost)*faces[j+6]:1);
       }
     }
     paint.putImageData(image,0,0);ctx.drawImage(layer,0,0);drawMist(data);lanternGlow(data);
@@ -3453,7 +3517,7 @@ const walkButton=$('walk'), displayButton=$('display'), fullButton=$('full'), so
 const small=matchMedia('(pointer: coarse)');
 const reduced=matchMedia('(prefers-reduced-motion: reduce)');
 const pressed=new Set();
-const state=new Float32Array(332);
+const state=new Float32Array(336);
 state.set(bakedProjection,48);
 const totalLoop=55;
 const player={x:.03,z:2.02,y:1.58,yaw:.025,pitch:.09};
@@ -4072,7 +4136,9 @@ function tick(ms){
   const phases=mode==='menu'?[-10,-10,-10]:effects.map(effect=>effect.phase);
   if(mode!=='menu')candleProgress=advanceCandles(candleProgress,cam,min(.4,frameDelta));
   weatherAt(mode==='display'?tourTime:mode==='menu'?8:now-loopStart);
-  look(cam,reduced.matches&&mode==='menu'?0:now-sceneStart,phases,storm(now),mode==='menu'?0:candleProgress,mode==='walking');
+  const flash=storm(now);
+  watcherLevels(cam,tourTime%totalLoop,flash,mode==='walking');
+  look(cam,reduced.matches&&mode==='menu'?0:now-sceneStart,phases,flash,mode==='menu'?0:candleProgress,mode==='walking');
   woodlandAmbience(now,cam);
   if(soundOn)audioSpace(cam);
   renderer.draw(state);
@@ -4093,6 +4159,7 @@ function start(kind,userGesture=false){
   document.body.classList.toggle('walking',kind==='walking');
   pressed.clear();pointer=null;loopNumber=-1;candleProgress=0;tourTime=0;
   for(const effect of effects)Object.assign(effect,makeCue());
+  departed.clear();
   corpseWalk=stalker();
   if(userGesture&&!audioChoice&&!soundOn)setAudio(true);
   if(userGesture&&small.matches&&canFullscreen&&!installed&&!fullscreenElement())enterFullscreen();
