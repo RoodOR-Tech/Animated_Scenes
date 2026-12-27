@@ -54,6 +54,20 @@ const lily=mirror([[7,0],[7,16],[15,16],[15,22],[8,22],[19,34],[25,33],
   [29,26],[34,36],[31,46],[23,50],[15,47],[6,33],[11,57],[0,80]]);
 await bake('lily','extrude2d('+tuples(lily)+',-3,3) | bevel(outer_rim,0.8)');
 await bake('post','revolve([(0,0),(13,0),(13,4),(11,6),(10,22),(8,25),(8,28),(10,30),(10,33),(6,38),(0,38)],segs=12)');
+// Open foot end leaves room for the lunge and walk-out. Coordinates in cm.
+const shell=[[39,-68],[55,32],[36,73],[-36,73],[-55,32],[-39,-68],
+  [-34,-67],[-50,31],[-33,68],[33,68],[50,31],[34,-67]];
+await bake('casework','extrude2d('+tuples(shell)+',-38,0) | bevel(outer_rim,0.8)');
+// The western figure walks sideways out of the case. Remove that rail up to the shoulder.
+const breached=shell.map(([x,z])=>x<0 && z<0 ? [x===-39?-52:-47,15] : [x,z]);
+await bake('breached','extrude2d('+tuples(breached)+',-38,0) | bevel(outer_rim,0.8)');
+// Separate boards follow the shoulder taper, with staggered splinters at the break.
+for(let i=0;i<5;i++){
+  const x=(i-2)*14, end=[-42,-60,-47,-63,-51][i],head=72-Math.abs(i)*6;
+  const board=[[x-6.8,end],[x-3,end+13],[x,end+4],[x+2,end+12],[x+6.8,end+2],
+    [x+6.8,head-Math.max(0,i-2)*4],[x-6.8,head-Math.max(0,2-i)*4]];
+  await bake('plank'+i,'extrude2d('+tuples(board)+',-4,0) | bevel(outer_rim,0.45)');
+}
 const html=readFileSync(file,'utf8');
 const pattern=/^const carvedStone = .*;$/m;
 if(!pattern.test(html))throw Error('Stonework declaration missing');
