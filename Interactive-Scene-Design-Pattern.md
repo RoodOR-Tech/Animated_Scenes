@@ -4,11 +4,13 @@ Use this guide as the design brief for a new interactive scene. It captures the 
 
 ## Start a new scene with one sentence
 
-> Build **[place]** at **[time or condition]**. I want the visitor to feel **[mood]** and discover **[something worth staying to see]**. Use the attached Interactive Scene Design Pattern. Make reasonable choices for the remaining details and deliver a playable scene.
+> Build **[place]** at **[time or condition]**. I want the visitor to feel **[mood]** and discover **[something worth staying to see]**. Follow the repository’s Interactive Scene Design Pattern. Make reasonable choices for the remaining details and deliver a playable scene.
 
 Example: “Build a Pacific Northwest ferry dock just before the first morning departure. I want the visitor to feel the quiet shift from waiting to work as the ferry eases into the slip.”
 
 When interpreting the brief, decide where the visitor starts, what draws their eye, how they move, which object rewards close inspection, and what changes if they stay. Choose free exploration, a guided loop, a fixed viewpoint, or a combination that fits the request. For a Rood Hill–style browser experience, the reference pairing is free exploration and an unattended display loop.
+
+For modeling, atmosphere, encounters and packaging, see [Build with the Rood Hill systems](#build-with-the-rood-hill-systems).
 
 ## Build from the visitor’s viewpoint
 
@@ -57,6 +59,64 @@ Keep the world layout, actor state, camera choreography and rendering code ident
 
 Rood Hill’s 55-second loop, 1.63-unit walking eye height and 2.65-unit-per-second walking speed are useful calibration points for a human-scale walk. For a tide pool, set the camera against a shell or blade of kelp. For an orbital greenhouse, use a tray, a hatch and the reach of a gloved hand. Choose pace by timing how long it takes to notice the scene’s smallest important action.
 
+## Build with the Rood Hill systems
+
+Use [Rood Hill Cemetery](rood-hill-cemetery.html) as a working example. These systems live inside the scene. Search for the function names below and adapt the pieces that fit the brief. A ferry dock might use a modeled bollard, windblown spray and a heron that takes flight on approach. Start with one complete interaction and verify it in the browser before filling the scene.
+
+### Model once and place many times
+
+Use simple scene primitives for blocking out scale. For repeated or intricate parts, [the Sculta generator](tools/stonework.mjs) turns profiles and solids into indexed triangles ahead of time. Use `extrude2d` for an outline with depth, `revolve` for a turned profile, `loft` for a taper and `cut` for a true opening. Inspect the silhouette and the space inside each hole from both sides.
+
+**The existing build targets Rood Hill.** From the repository root, use these commands to work on its embedded geometry with Node.js and npm.
+
+```sh
+cd tools
+npm install --no-package-lock
+npm test
+# After changing a Rood Hill shape in stonework.mjs
+npm run build
+npm test
+```
+
+The build rewrites the single `const carvedStone = ...;` line in the HTML. The test regenerates the shapes in memory, checks finite coordinates and paired edges, and compares the result with the embedded data. It cannot tell whether a mesh is the right size or blocks an actor.
+
+For a new scene, reuse the generator’s `bake` function and validation. Set the destination URL and declaration pattern to the new file, give the declaration its own name, and update the replacement text to match. Start the HTML with that declaration on one line. Replace the cemetery shape list with the new scene’s parts. Give the generator a separate npm script and run its `--check` mode after baking.
+
+For example, this ferry bollard has a wide foot, a narrow shaft and a lip that catches the rope. Its profile lists radius and height in centimetres.
+
+```js
+await bake('bollard', 'revolve([(0,0),(24,0),(24,5),(14,8),(12,42),(20,45),(20,51),(0,51)],segs=24)');
+```
+
+In a metre-scale Y-up scene, the equivalent of `upright` maps a baked point `[a,b,c]` to `[x+a*.01, y+c*.01, z-b*.01]`. Adapt `carve` to read the new mesh table and choose the material for both faces and sides. Rood Hill’s special front-face test at `z = -10` is specific to its inscription slabs.
+
+### Give props a history and protect the route
+
+- **Hero object.** Inspect `memorial` for local coordinates, shared parts, varied silhouettes and rotated collision footprints. On the dock, align the bollard, fasteners and rope to one local frame. Check the deck height at its base.
+- **Evidence of activity.** Study `abandonedTools`, `latchChain` and `fallenCross`. Place objects where someone last used them. A slack rope, a wet mark and a chipped edge can all point toward the same departure.
+- **Movement clearance.** In `brokenCoffin`, a missing rail leaves room for an actor to exit. Check the entire swept path of a moving ramp, door or figure, including the midpoint. Keep seeded scatter independent of named landmarks and test the route in both directions.
+
+### Make weather, light and sound agree
+
+Use `weatherAt` for the changing conditions, `storm` for discrete events, `look` for data shared by the renderers and `audioSpace` for shelter. Choose the timeline from the new scene’s action. In guided mode, schedule key changes against tour time so a slow frame cannot separate a cue from its camera shot.
+
+1. Define onset, peak, recovery and the state that lingers. Rood Hill darkens the sky, brings in rain, then lets the stone and puddles stay wet after the shower. At a ferry slip, a wake can outlast the engine note.
+2. Let related effects share a cause. Use the same gust for drifting mist, leaves and spray. Use one light curve per source for the flame, halo, reflections and fog. Delay thunder according to the implied strike distance.
+3. In `animateAir`, reserve a changing section of the mesh for depth-tested particles. Match the reserved vertex count to the updater, clear unused triangles and keep the static geometry intact. Check near-camera streaks, distant firefly pulses and occlusion behind walls.
+4. Define shelter from the new architecture. Exclude precipitation under roofs, soften rain audio indoors and retain the view of weather outside. Route ambience through mute controls. Respect reduced motion, including lightning and rapid particle movement.
+
+### Stage discoveries in walking and display modes
+
+`buildWatcher` creates a figure and `watcherLevels` controls when it can be seen. The Rood Hill example uses a timed appearance, a lightning-only silhouette and a distance fade. The `departed` set remembers a close approach until a new visit starts. Transient figures leave no permanent collision obstacle or baked shadow.
+
+For a heron, choose a perch visible between pilings. In walking mode, let the bird take off at a chosen distance, then keep the perch empty when the visitor backs away. In display mode, establish the bird before the launch, track its flight and reset while the perch is out of view. Give the bird an actual flight path. The watcher’s disappearance works for a ghost.
+
+### Keep renderers and delivery in sync
+
+When adapting the Rood Hill renderer, track each material ID and the meaning of its vertex channels. For new shared state, update the JavaScript array, WGSL camera layout and buffer size, WebGL uniform declarations and uploads, and Canvas drawing code together. Check depth, lighting and event visibility in each path. Compare fixed-camera frames at the same timestamp and inspect motion between frames.
+
+For a gallery scene, add a descriptive HTML filename, a representative thumbnail in [thumbs](thumbs/) and an accessible card in [index.html](index.html). If the scene supports installation, give it a matching manifest, start URL and icons. Test the gallery link and direct URL from a local server such as `python3 -m http.server 3000` at the repository root. The Rood Hill unattended entry is [display mode](rood-hill-cemetery.html?mode=display). Document the equivalent entry for each new scene.
+
 ## Translate the pattern across settings
 
 | Setting and mood | Detail to inspect | Change worth watching |
@@ -72,5 +132,7 @@ Rood Hill’s 55-second loop, 1.63-unit walking eye height and 2.65-unit-per-sec
 - [ ] **Material clarity.** View the same materials under two lighting conditions. Check that scale, texture direction, wear and reflections make physical sense.
 - [ ] **Motion.** Watch the full action from a stationary viewpoint. Check origins, contacts, acceleration, occlusion and the final state. Turn away at the expected moment, then look back.
 - [ ] **Modes and reset.** Re-enter, revisit an event and watch two loops wherever supported. Verify the camera, actors, lights and outstanding sounds start the next pass in the intended state.
+- [ ] **Weather and shelter.** Compare calm, peak and recovery frames. Cross a threshold during the event and check particles, reflections, audio and reduced motion.
+- [ ] **Discoveries.** Approach, retreat, revisit and restart. Check visibility from alternate routes and confirm that a hidden subject leaves no stray shadow, sound or collision.
 - [ ] **Delivery.** Test the normal entry point, touch or keyboard controls as applicable, audio after user interaction, mute, reduced motion and the intended fallback. Check that the packaged assets load from the delivery location.
 - [ ] **Evidence.** Keep an arrival frame, a near-material frame and the representative change in motion. Record the scene-specific decisions and any remaining limitations beside the playable build. These become the reference for the next scene.
