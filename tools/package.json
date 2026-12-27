@@ -1,1 +1,1 @@
-{"private":true,"scripts":{"build":"node stonework.mjs"},"devDependencies":{"sculta-3d":"0.5.1"}}
+{"private":true,"scripts":{"build":"node stonework.mjs","test":"node stonework.mjs --check"},"devDependencies":{"sculta-3d":"0.5.1"}}

@@ -15,6 +15,19 @@ async function bake(name,shape){
       indices.push(lookup.get(key));
     }
   }
+  // Validate the rounded, welded mesh that actually ships in the scene.
+  const edges=new Set();
+  for(let i=0;i<indices.length;i+=3){
+    for(let j=0;j<3;j++){
+      const a=indices[i+j], b=indices[i+(j+1)%3], key=a+','+b;
+      if(a===b || edges.has(key))throw Error(name+': collapsed or repeated edge '+key);
+      edges.add(key);
+    }
+  }
+  if(!edges.size || points.some(p=>!p.every(Number.isFinite)))throw Error(name+': invalid geometry');
+  for(const edge of edges){
+    if(!edges.has(edge.split(',').reverse().join(',')))throw Error(name+': open edge '+edge);
+  }
   meshes[name]=[points,indices];
 }
 const tuples=points=>'['+points.map(p=>'('+p.join(',')+')').join(',')+']';
@@ -36,7 +49,16 @@ await bake('cross','extrude2d('+tuples(mirror(cross).filter(([x])=>x!==0))+',-10
 await bake('ring','revolve([(0,-4),(30,-4),(32,-2),(32,2),(30,4),(0,4)],segs=24) | cut(cyl(20,12,segs=24))');
 await bake('collar','revolve([(16,0),(28,0),(28,3),(25,6),(25,9),(28,12),(28,15),(16,15)],segs=20)');
 await bake('spire','revolve([(0,0),(18,0),(18,6),(13,10),(13,16),(17,20),(12,25),(5,63),(0,76)],segs=8)');
+// Forged crest and turned lantern pedestal.
+const lily=mirror([[7,0],[7,16],[15,16],[15,22],[8,22],[19,34],[25,33],
+  [29,26],[34,36],[31,46],[23,50],[15,47],[6,33],[11,57],[0,80]]);
+await bake('lily','extrude2d('+tuples(lily)+',-3,3) | bevel(outer_rim,0.8)');
+await bake('post','revolve([(0,0),(13,0),(13,4),(11,6),(10,22),(8,25),(8,28),(10,30),(10,33),(6,38),(0,38)],segs=12)');
 const html=readFileSync(file,'utf8');
 const pattern=/^const carvedStone = .*;$/m;
 if(!pattern.test(html))throw Error('Stonework declaration missing');
-writeFileSync(file,html.replace(pattern,'const carvedStone = '+JSON.stringify(meshes)+';'));
+const updated=html.replace(pattern,'const carvedStone = '+JSON.stringify(meshes)+';');
+if(process.argv.includes('--check')){
+  if(updated!==html)throw Error('Embedded stonework is stale. Run npm run build in tools/');
+  console.log('Verified '+Object.keys(meshes).length+' embedded meshes');
+}else writeFileSync(file,updated);
