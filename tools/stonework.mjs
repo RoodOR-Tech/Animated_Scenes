@@ -76,6 +76,11 @@ await bake('ruin','cyl(23,130,segs=20) | move(0,0,65) | cut(extrude2d('+tuples(f
 await bake('urn','revolve([(0,0),(18,0),(18,4),(10,8),(9,14),(14,17),(21,24),(25,36),(24,43),(19,51),(15,53),(15,58),(20,59),(20,63),(16,64),(9,70),(4,71),(6,76),(0,82)],segs=16)');
 const gable=[[-79,0],[79,0],[79,6],[0,36],[-79,6]];
 await bake('gable','extrude2d('+tuples(gable)+',-29,29) | bevel(outer_rim,1.5)');
+// Small props, in centimetres. The ruined lantern is assembled on its side.
+const blade=mirror([[14,36],[14,16],[11,8],[0,0]]).reverse();
+await bake('spade','extrude2d('+tuples(blade)+',-1,1) | bevel(outer_rim,0.35)');
+await bake('rubble','loft([(0,[(-9,-6),(5,-8),(12,2),(3,7),(-8,4)]),(8,[(-6,-2),(3,-5),(6,1),(2,4),(-4,3)])],segs=8)');
+await bake('vent','revolve([(0,0),(13,0),(13,2),(6,6),(6,10),(7,10),(7,11),(0,11)],segs=12)');
 const html=readFileSync(file,'utf8');
 const pattern=/^const carvedStone = .*;$/m;
 if(!pattern.test(html))throw Error('Stonework declaration missing');
