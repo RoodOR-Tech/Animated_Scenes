@@ -68,6 +68,14 @@ for(let i=0;i<5;i++){
     [x+6.8,head-Math.max(0,i-2)*4],[x-6.8,head-Math.max(0,2-i)*4]];
   await bake('plank'+i,'extrude2d('+tuples(board)+',-4,0) | bevel(outer_rim,0.45)');
 }
+// Memorials in centimetres. Four square stations form the taper and pyramidion.
+const square=r=>tuples([[-r,-r],[r,-r],[r,r],[-r,r]]);
+await bake('obelisk','loft([(0,'+square(26)+'),(187,'+square(15)+'),(224,'+square(.4)+')],segs=8)');
+const fracture=[[-32,104],[-19,113],[-11,95],[-4,99],[5,78],[12,90],[20,74],[32,80],[32,145],[-32,145]];
+await bake('ruin','cyl(23,130,segs=20) | move(0,0,65) | cut(extrude2d('+tuples(fracture)+',-32,32,plane="xz"))');
+await bake('urn','revolve([(0,0),(18,0),(18,4),(10,8),(9,14),(14,17),(21,24),(25,36),(24,43),(19,51),(15,53),(15,58),(20,59),(20,63),(16,64),(9,70),(4,71),(6,76),(0,82)],segs=16)');
+const gable=[[-79,0],[79,0],[79,6],[0,36],[-79,6]];
+await bake('gable','extrude2d('+tuples(gable)+',-29,29) | bevel(outer_rim,1.5)');
 const html=readFileSync(file,'utf8');
 const pattern=/^const carvedStone = .*;$/m;
 if(!pattern.test(html))throw Error('Stonework declaration missing');
